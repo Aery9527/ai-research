@@ -320,27 +320,31 @@ if [ -n "$git_root" ]; then
     fi
 fi
 
-# 已過的重置時間顯示 ↺（額度已重置，列出過去的時間會誤導）
+# 已過的重置時間顯示 Zz...（額度已重置，目前沒有計時中的視窗，像在休息；列出過去的時間會誤導）。
+# 用純 ASCII：旋轉箭頭等「重置」符號在 Cascadia Mono 都沒有字形（原因見下方分支符號的說明），
+# 且 ${#reset} 直接就是欄寬，render_seg 不需要為它特別處理寬度
+RESET_MARK='Zz...'
 format_reset() {
-    num "${1%%.*}"   # resets_at 若帶小數，截掉小數部分，否則會被當成非數字而誤顯示 ↺
-    if [ "$REPLY" -le "$EPOCHSECONDS" ]; then REPLY="↺"; return; fi
+    num "${1%%.*}"   # resets_at 若帶小數，截掉小數部分，否則會被當成非數字而誤顯示重置符號
+    if [ "$REPLY" -le "$EPOCHSECONDS" ]; then REPLY="$RESET_MARK"; return; fi
     printf -v REPLY '%(%y-%m-%d %H:%M:%S)T' "$REPLY"
 }
 
 render_seg() {
     local label="$1" pct_raw="$2" resets_at="$3" color_fn="${4:-color_for_pct}"
-    local pct bar col reset
+    local pct pct_s bar col reset
     printf -v pct "%.0f" "$pct_raw" 2>/dev/null || pct=0
     isnum "$pct" || pct=0
     make_bar "$pct"; bar="$REPLY"
     "$color_fn" "$pct"; col="$REPLY"
-    SEG_W=$(( ${#label} + BAR_W + 1 + ${#pct} + 1 ))
+    printf -v pct_s '%3d' "$pct"   # 百分比固定 3 欄寬（100% 也不會錯位），不足補空格靠右，讓各列百分比後面的文字對齊
+    SEG_W=$(( ${#label} + BAR_W + 1 + ${#pct_s} + 1 ))
     if [ -n "$resets_at" ]; then
         format_reset "$resets_at"; reset="$REPLY"
-        if [ "$reset" = "↺" ]; then SEG_W=$(( SEG_W + 2 )); else SEG_W=$(( SEG_W + ${#reset} + 1 )); fi
-        printf -v REPLY "${DIM}${label}${RESET}${col}${bar}${RESET} ${DIM}${pct}%% ${reset}${RESET}"
+        SEG_W=$(( SEG_W + ${#reset} + 1 ))
+        printf -v REPLY "${DIM}${label}${RESET}${col}${bar}${RESET} ${DIM}${pct_s}%% ${reset}${RESET}"
     else
-        printf -v REPLY "${DIM}${label}${RESET}${col}${bar}${RESET} ${DIM}${pct}%%${RESET}"
+        printf -v REPLY "${DIM}${label}${RESET}${col}${bar}${RESET} ${DIM}${pct_s}%%${RESET}"
     fi
 }
 
@@ -377,7 +381,9 @@ week_part=""
 model_part=""
 [ -n "$model_label" ] && model_part="${ESC}[38;5;111m${model_label}${RESET}"
 
-_branch_inner="${ESC}[38;5;183m${git_branch}${RESET}"
+# ├ 是分支符號（U+251C）。符號必須選終端機預設字型（WT 的 Cascadia Mono）內有字形的字元：
+# 沒有字形的符號（例如 ⎇ U+2387）會交給後備字型繪製，寬度與格子對不上，後面的文字會被推開一格
+_branch_inner="${ESC}[38;5;183m├ ${git_branch}${RESET}"
 num "${diff_ins:-0}"; _di=$REPLY
 num "${diff_del:-0}"; _dd=$REPLY
 if [ "$_di" -gt 0 ] || [ "$_dd" -gt 0 ]; then
@@ -440,19 +446,19 @@ fi
 
 if [ -n "$hook_state" ]; then
     case "$hook_state" in
-        running) state_part="${ESC}[38;5;114m◉ 執行中${RESET}" ;;
-        idle)    state_part="${DIM}◉ 等待指示${RESET}" ;;
+        running) state_part="${ESC}[38;5;114m▶ 執行中${RESET}" ;;
+        idle)    state_part="${ESC}[38;5;226m■ 等待指示${RESET}" ;;
         *)       state_part="${DIM}◉ ${hook_state}${RESET}" ;;
     esac
 elif [ -n "$session_state" ]; then
     case "$session_state" in
-        idle)                                  state_part="${DIM}◉ 等待指示${RESET}" ;;
+        idle)                                  state_part="${ESC}[38;5;226m■ 等待指示${RESET}" ;;
         awaiting_selection|awaiting-selection) state_part="${ESC}[38;5;226m◉ 等待選擇${RESET}" ;;
-        active|running)                        state_part="${ESC}[38;5;114m◉ 執行中${RESET}" ;;
+        active|running)                        state_part="${ESC}[38;5;114m▶ 執行中${RESET}" ;;
         *)                                     state_part="${DIM}◉ ${session_state}${RESET}" ;;
     esac
 else
-    state_part="${DIM}◉ 等待指示${RESET}"
+    state_part="${ESC}[38;5;226m■ 等待指示${RESET}"
 fi
 
 line1=""
