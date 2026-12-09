@@ -114,7 +114,7 @@ if (( _valid )); then
     } > "$cache"
 fi
 
-# --- 單次 node 呼叫：JSON 解析、transcript 尾端訊息與 mtime -----------------
+# --- 單次 node 呼叫：JSON 解析 -----------------
 _raw=$(node -e '
 const fs = require("fs");
 const out = [];
@@ -123,8 +123,9 @@ let j = {};
 try { j = JSON.parse(fs.readFileSync(0, "utf8")) || {}; } catch (e) {}
 const cw = j.context_window || {}, u = cw.current_usage || {}, rl = j.rate_limits || {};
 push(cw.used_percentage);
-push(Math.round((cw.used_percentage ?? 0) * (cw.context_window_size ?? 200000) / 100));
-push(cw.context_window_size);
+// used_percentage 的分母是 auto-compact 視窗（v2.1.336 起），不是 context_window_size，
+// 不能用兩者相乘反推 token 數（1M 模型會被放大 2.5 倍）；token 數取三個輸入欄位之和
+const inTok = [u.input_tokens, u.cache_creation_input_tokens, u.cache_read_input_tokens];
 push(rl.five_hour?.used_percentage);
 push(rl.five_hour?.resets_at);
 push(rl.seven_day?.used_percentage);
@@ -138,47 +139,19 @@ push(j.session_state);
 push(j.session_id);
 push(u.cache_read_input_tokens);
 push(u.cache_creation_input_tokens);
-push(cw.total_input_tokens);
+push(u.input_tokens);
 
-const tp = j.transcript_path || "";
-let mtime = "", lastUser = "", lastAsst = "";
-const norm = s => s.replace(/[\n\r]/g, " ").replace(/ +/g, " ").trim();
-const textOf = o => {
-  if (typeof o.message === "string") return o.message;
-  if (o.message && Array.isArray(o.message.content)) return (o.message.content.find(c => c.type === "text") || {}).text || "";
-  if (o.message && typeof o.message.content === "string") return o.message.content;
-  if (Array.isArray(o.content)) return (o.content.find(c => c.type === "text") || {}).text || "";
-  if (typeof o.content === "string") return o.content;
-  return "";
-};
-try {
-  const st = fs.statSync(tp);
-  if (st.isFile()) {
-    mtime = Math.floor(st.mtimeMs / 1000);
-    // transcript 可達數百 MB，只從檔尾取樣並設上限，避免病態情況把整份讀進記憶體
-    const fd = fs.openSync(tp, "r");
-    try {
-      for (const win of [262144, 2097152, 16777216]) {
-        const size = Math.min(win, st.size);
-        const buf = Buffer.alloc(size);
-        fs.readSync(fd, buf, 0, size, st.size - size);
-        const lines = buf.toString("utf8").split("\n");
-        if (size < st.size) lines.shift();
-        for (let i = lines.length - 1; i >= 0 && (!lastUser || !lastAsst); i--) {
-          let o; try { o = JSON.parse(lines[i]); } catch (e) { continue; }
-          const t = (textOf(o) || "").trim();
-          if (!t) continue;
-          if (!lastAsst && (o.role === "assistant" || o.type === "assistant" || o.message?.role === "assistant")) lastAsst = t;
-          else if (!lastUser && (o.type === "user" || o.role === "user" || o.message?.role === "user")) lastUser = t;
-        }
-        if ((lastUser && lastAsst) || size >= st.size) break;
-      }
-    } finally { fs.closeSync(fd); }
-  }
-} catch (e) {}
-push(mtime);
-push(norm(lastUser));
-push(norm(lastAsst));
+push(cw.context_window_size);
+// 壓縮視窗沒有直接欄位，只能由 token 數 ÷ 百分比反推；百分比低時誤差大，
+// 所以 20% 以下不反推，並收斂到 50k 的倍數（預設 400k、1M 與常見的自訂值 600k 都是；
+// 自訂成非 50k 倍數的視窗會顯示成最近的 50k 倍數）。
+// 反推值超過模型上限或低於文件規定的視窗下限 100000，代表輸入彼此不一致，此時不顯示。
+const _used = Number(inTok.some(v => v != null) ? inTok.reduce((a, v) => a + (Number(v) || 0), 0) : cw.total_input_tokens);
+const _pct = Number(cw.used_percentage);
+const _size = Number(cw.context_window_size);
+let _win = _pct >= 20 && _used > 0 ? Math.round(_used * 100 / _pct / 50000) * 50000 : 0;
+if (_size > 0 && _win > _size) _win = _size;   // 取整誤差造成的超出，視同等於模型上限（顯示時為 @~）
+push(_win >= 100000 ? _win : "");
 out.push("END");
 process.stdout.write(out.join("\n"));
 ' "$CHILD_SENTINEL" <<< "$input")
@@ -189,32 +162,29 @@ mapfile -t F <<< "$_raw"
 # node 若啟動失敗、中途例外或輸出被截斷，欄位會錯位；此時一律退回安全的預設畫面，
 # 且絕不把損壞結果寫進快取
 _ok=0
-[ "$_node_rc" -eq 0 ] && [ "${#F[@]}" -eq 21 ] && [ "${F[20]}" = "END" ] && _ok=1
+[ "$_node_rc" -eq 0 ] && [ "${#F[@]}" -eq 18 ] && [ "${F[17]}" = "END" ] && _ok=1
 if (( ! _ok )); then
     F=()
-    for ((i = 0; i < 21; i++)); do F[i]=''; done
+    for ((i = 0; i < 18; i++)); do F[i]=''; done
 fi
 
 used_pct="${F[0]}"
-ctx_used="${F[1]}"
-ctx_total="${F[2]}"
-five_pct="${F[3]}"
-five_resets="${F[4]}"
-week_pct="${F[5]}"
-week_resets="${F[6]}"
-model_name="${F[7]}"
-model_id="${F[8]}"
-effort_level="${F[9]}"
-cwd_path="${F[10]}"
-turn_count="${F[11]}"
-session_state="${F[12]}"
-session_id="${F[13]}"
-cache_read_tokens="${F[14]}"
-cache_creation_tokens="${F[15]}"
-session_input_tokens="${F[16]}"
-transcript_mtime="${F[17]}"
-transcript_user="${F[18]}"
-transcript_asst="${F[19]}"
+five_pct="${F[1]}"
+five_resets="${F[2]}"
+week_pct="${F[3]}"
+week_resets="${F[4]}"
+model_name="${F[5]}"
+model_id="${F[6]}"
+effort_level="${F[7]}"
+cwd_path="${F[8]}"
+turn_count="${F[9]}"
+session_state="${F[10]}"
+session_id="${F[11]}"
+cache_read_tokens="${F[12]}"
+cache_creation_tokens="${F[13]}"
+input_tokens="${F[14]}"
+ctx_total="${F[15]}"
+ctx_window="${F[16]}"
 
 # 進入 $(( )) 前一律確認是純數字，避免任何非預期字串被當成算式求值
 isnum() { [[ $1 =~ ^-?[0-9]+$ ]]; }
@@ -224,7 +194,6 @@ num() { isnum "$1" && REPLY="$1" || REPLY=0; }
 ESC=$'\033'
 DIM="${ESC}[37m"
 RESET="${ESC}[0m"
-SOFT="${ESC}[38;5;216m"
 
 # 以下輔助函式一律以 REPLY 回傳，避免 $( ) 產生 subshell fork
 format_k() {
@@ -241,8 +210,10 @@ format_k() {
     fi
 }
 
+BAR_W=6   # 進度條寬度（欄）；render_seg 也用它算區段的顯示寬度
+
 make_bar() {
-    local pct="$1" width=6 i
+    local pct="$1" width=$BAR_W i
     local filled=$(( (pct * width * 10 / 100 + 5) / 10 ))
     REPLY=''
     for ((i = 0; i < width; i++)); do
@@ -349,27 +320,25 @@ if [ -n "$git_root" ]; then
     fi
 fi
 
-format_remaining() {
-    num "$1"
-    local diff=$(( REPLY - EPOCHSECONDS ))
-    if [ "$diff" -le 0 ]; then REPLY="↺"; return; fi
-    local days=$(( diff / 86400 )) hours=$(( (diff % 86400) / 3600 )) mins=$(( (diff % 3600) / 60 ))
-    if   [ "$days"  -gt 0 ]; then REPLY="${days}d${hours}h"
-    elif [ "$hours" -gt 0 ]; then REPLY="${hours}h${mins}m"
-    else REPLY="${mins}m"
-    fi
+# 已過的重置時間顯示 ↺（額度已重置，列出過去的時間會誤導）
+format_reset() {
+    num "${1%%.*}"   # resets_at 若帶小數，截掉小數部分，否則會被當成非數字而誤顯示 ↺
+    if [ "$REPLY" -le "$EPOCHSECONDS" ]; then REPLY="↺"; return; fi
+    printf -v REPLY '%(%y-%m-%d %H:%M:%S)T' "$REPLY"
 }
 
 render_seg() {
     local label="$1" pct_raw="$2" resets_at="$3" color_fn="${4:-color_for_pct}"
-    local pct bar col remaining
+    local pct bar col reset
     printf -v pct "%.0f" "$pct_raw" 2>/dev/null || pct=0
     isnum "$pct" || pct=0
     make_bar "$pct"; bar="$REPLY"
     "$color_fn" "$pct"; col="$REPLY"
+    SEG_W=$(( ${#label} + BAR_W + 1 + ${#pct} + 1 ))
     if [ -n "$resets_at" ]; then
-        format_remaining "$resets_at"; remaining="$REPLY"
-        printf -v REPLY "${DIM}${label}${RESET}${col}${bar}${RESET} ${DIM}${pct}%%(${remaining})${RESET}"
+        format_reset "$resets_at"; reset="$REPLY"
+        if [ "$reset" = "↺" ]; then SEG_W=$(( SEG_W + 2 )); else SEG_W=$(( SEG_W + ${#reset} + 1 )); fi
+        printf -v REPLY "${DIM}${label}${RESET}${col}${bar}${RESET} ${DIM}${pct}%% ${reset}${RESET}"
     else
         printf -v REPLY "${DIM}${label}${RESET}${col}${bar}${RESET} ${DIM}${pct}%%${RESET}"
     fi
@@ -377,23 +346,33 @@ render_seg() {
 
 SEP="${DIM} | ${RESET}"
 
+# ctx、5H、7D 三列的標籤都固定 4 個字元，進度條才會在畫面上垂直對齊
+ctx_w=0; five_w=0; week_w=0   # 各區段的顯示寬度，供第一段對齊分隔線用
+ctx_right=""                  # ≤<模型上限>：先不接進 ctx_part，組版時向右靠齊到分隔線前
 if [ -n "$used_pct" ]; then
-    ctx_label="ctx "
-    if [ -n "$ctx_used" ] && [ -n "$ctx_total" ]; then
-        format_k "$ctx_used"; _ku="$REPLY"
-        format_k "$ctx_total"; _kt="$REPLY"
-        ctx_label="ctx ${_ku}/${_kt} "
+    render_seg "ctx " "$used_pct" "" "color_for_ctx_pct"; ctx_part="$REPLY"; ctx_w=$SEG_W
+    # 百分比的分母是 auto-compact 視窗，不是模型上限，所以兩個數字分開列：
+    # @<壓縮視窗> 接在百分比後，≤<模型上限> 再接在後面（≤ 表示「最多到」）。
+    # 視窗與模型上限相同時顯示 @~（分母就是模型上限）；無法反推時顯示 @?（分母不明）。
+    if [ -z "$ctx_window" ]; then
+        ctx_part+=" ${DIM}@?${RESET}"; ctx_w=$(( ctx_w + 3 ))
+    elif [ "$ctx_window" = "$ctx_total" ]; then
+        ctx_part+=" ${DIM}@~${RESET}"; ctx_w=$(( ctx_w + 3 ))
+    else
+        format_k "$ctx_window"; ctx_part+=" ${DIM}@${REPLY}${RESET}"; ctx_w=$(( ctx_w + 2 + ${#REPLY} ))
     fi
-    render_seg "$ctx_label" "$used_pct" "" "color_for_ctx_pct"; ctx_part="$REPLY"
+    if [ -n "$ctx_total" ]; then
+        format_k "$ctx_total"; ctx_right="≤${REPLY}"; ctx_w=$(( ctx_w + 2 + ${#REPLY} ))
+    fi
 else
-    ctx_part="${DIM}ctx ░░░░░░ --%${RESET}"
+    ctx_part="${DIM}ctx ░░░░░░ --%${RESET}"; ctx_w=14
 fi
 
 five_part=""
-[ -n "$five_pct" ] && [ -n "$five_resets" ] && { render_seg "5H " "$five_pct" "$five_resets"; five_part="$REPLY"; }
+[ -n "$five_pct" ] && [ -n "$five_resets" ] && { render_seg "5H  " "$five_pct" "$five_resets"; five_part="$REPLY"; five_w=$SEG_W; }
 
 week_part=""
-[ -n "$week_pct" ] && [ -n "$week_resets" ] && { render_seg "7D " "$week_pct" "$week_resets"; week_part="$REPLY"; }
+[ -n "$week_pct" ] && [ -n "$week_resets" ] && { render_seg "7D  " "$week_pct" "$week_resets"; week_part="$REPLY"; week_w=$SEG_W; }
 
 model_part=""
 [ -n "$model_label" ] && model_part="${ESC}[38;5;111m${model_label}${RESET}"
@@ -406,32 +385,25 @@ if [ "$_di" -gt 0 ] || [ "$_dd" -gt 0 ]; then
     [ "$_dd" -gt 0 ] && _branch_inner+=" ${ESC}[38;5;203m-${diff_del}${RESET}"
 fi
 
-if [ -n "$git_display_path" ] && [ -n "$git_branch" ]; then
-    git_part="${ESC}[38;5;183m${git_display_path}${RESET} ${DIM}(${RESET}${_branch_inner}${DIM})${RESET}"
-elif [ -n "$git_display_path" ]; then
-    git_part="${ESC}[38;5;183m${git_display_path}${RESET}"
-else
-    git_part=""
-fi
-
-update_part=""
-if isnum "$transcript_mtime"; then
-    printf -v _update_stamp '%(%y-%m-%d %H:%M:%S)T' "$transcript_mtime"
-    [ -n "$_update_stamp" ] && update_part="${SOFT}更新 ${_update_stamp}${RESET}"
-fi
+git_part=""
+branch_part=""
+[ -n "$git_display_path" ] && git_part="${ESC}[38;5;183m${git_display_path}${RESET}"
+[ -n "$git_display_path" ] && [ -n "$git_branch" ] && branch_part="$_branch_inner"
 
 cache_part=""
 if isnum "$cache_read_tokens" && [ "$cache_read_tokens" -gt 0 ]; then
     format_k "$cache_read_tokens"; _cache="$REPLY"
     num "$cache_creation_tokens"; _cc=$REPLY
-    num "$session_input_tokens"; _si=$REPLY
-    _total_in=$(( cache_read_tokens + _cc + _si ))
+    num "$input_tokens"; _in=$REPLY
+    # 三者都取自 current_usage；不可改用 total_input_tokens，它已是三者之和，再相加會重複計算，命中率永遠低於 50%
+    _total_in=$(( cache_read_tokens + _cc + _in ))
     if [ "$_total_in" -gt 0 ]; then
         _hit_pct=$(( cache_read_tokens * 100 / _total_in ))
         color_for_cache_pct "$_hit_pct"; _col="$REPLY"
-        cache_part="${DIM}cache ${_cache} ${RESET}${_col}●${RESET} ${DIM}${_hit_pct}%${RESET}"
+        format_k "$_total_in"
+        cache_part="${_col}●${RESET} ${DIM}${_hit_pct}% ${_cache}/${REPLY}${RESET}"
     else
-        cache_part="${DIM}cache ${_cache}${RESET}"
+        cache_part="${DIM}● ${_cache}${RESET}"
     fi
 fi
 
@@ -446,7 +418,7 @@ slurp() {
     while [[ $REPLY == *$'\n' ]]; do REPLY="${REPLY%$'\n'}"; done
 }
 
-# hook 狀態檔與 transcript 內容都不受本腳本控制，可能含換行與連續空白；
+# hook 狀態檔不受本腳本控制，可能含換行與連續空白；
 # 一律壓成單行，否則會撐爛 status line 版面，也會破壞以行為單位的快取格式
 flatten() {
     local s="${1//$'\n'/ }"
@@ -483,60 +455,47 @@ else
     state_part="${DIM}◉ 等待指示${RESET}"
 fi
 
-# 截斷長度沿用原本語意：此執行環境 locale 為 C，${#s} 與 ${s:0:120} 都以位元組計
-truncate_line() {
-    flatten "$1"
-    local s="$REPLY"
-    if [ "${#s}" -gt 120 ]; then s="${s:0:120}…"; fi
-    REPLY="$s"
-}
-
-row3_part=""
-row4_part=""
-
-_user_text=""
-if [ -n "$_sid_safe" ]; then
-    _uf="${TMPDIR:-/tmp}/claude_last_user_${_sid_safe}"
-    [ -f "$_uf" ] && { slurp "$_uf"; _user_text="$REPLY"; }
-fi
-[ -z "$_user_text" ] && _user_text="$transcript_user"
-if [ -n "$_user_text" ]; then
-    truncate_line "$_user_text"
-    row3_part="${ESC}[38;5;245m▶ ${REPLY}${RESET}"
-fi
-
-_suppress_row4=0
-if [ -n "$_sid_safe" ]; then
-    _af="${TMPDIR:-/tmp}/claude_last_asst_${_sid_safe}"
-    [ -f "$_af" ] && [ ! -s "$_af" ] && _suppress_row4=1
-fi
-if [ "$_suppress_row4" -eq 0 ] && [ -n "$transcript_asst" ]; then
-    truncate_line "$transcript_asst"
-    row4_part="${ESC}[38;5;245m◀ ${REPLY}${RESET}"
-fi
-
 line1=""
 [ -n "$model_part"  ] && line1+="${model_part}"
-[ -n "$git_part"    ] && line1+="${SEP}${git_part}"
-[ -n "$update_part" ] && line1+="${SEP}${update_part}"
+[ -n "$git_part"    ] && line1+="${line1:+ }${git_part}"
 
-line2=""
-[ -n "$cache_part" ] && line2+="${cache_part}"
-[ -n "$turn_part"  ] && { [ -n "$line2" ] && line2+="${SEP}"; line2+="${turn_part}"; }
-[ -n "$line2"      ] && line2+="${SEP}${ctx_part}" || line2="${ctx_part}"
-[ -n "$five_part"  ] && line2+="${SEP}${five_part}"
-[ -n "$week_part"  ] && line2+="${SEP}${week_part}"
-[ -n "$state_part" ] && line2+="${SEP}${state_part}"
+# 以 SEP 串接非空參數
+join_sep() {
+    local p
+    REPLY=''
+    for p in "$@"; do
+        [ -n "$p" ] && REPLY+="${REPLY:+$SEP}${p}"
+    done
+    return 0
+}
 
-if [ -n "$row3_part" ] && [ -n "$row4_part" ]; then
-    printf -v out "%s\n%s\n%s\n%s" "$line1" "$line2" "$row3_part" "$row4_part"
-elif [ -n "$row3_part" ]; then
-    printf -v out "%s\n%s\n%s" "$line1" "$line2" "$row3_part"
-elif [ -n "$row4_part" ]; then
-    printf -v out "%s\n%s\n%s" "$line1" "$line2" "$row4_part"
-else
-    printf -v out "%s\n%s" "$line1" "$line2"
+# 第一段補空白到同一欄寬，讓第 2~4 列的分隔線垂直對齊；只在後面還有區段時才補，避免行尾多餘空白
+col_w=$ctx_w
+(( five_w > col_w )) && col_w=$five_w
+(( week_w > col_w )) && col_w=$week_w
+# ≤<模型上限> 向右靠齊到欄寬（貼在分隔線前），空白補在它與前一段之間；ctx_w 已含它與前一段之間的一個空格
+if [ -n "$ctx_right" ]; then
+    printf -v ctx_part '%s%*s%s' "$ctx_part" $(( col_w - ctx_w + 1 )) '' "${DIM}${ctx_right}${RESET}"
+    ctx_w=$col_w
 fi
+join_aligned() {   # join_aligned <第一段> <第一段寬度> <其餘區段...>
+    local first="$1" w="$2" rest
+    shift 2
+    join_sep "$@"; rest="$REPLY"
+    if [ -n "$first" ] && [ -n "$rest" ]; then
+        printf -v REPLY '%s%*s%s%s' "$first" $(( col_w - w )) '' "$SEP" "$rest"
+    else
+        join_sep "$first" "$rest"
+    fi
+}
+
+join_aligned "$ctx_part" "$ctx_w" "$cache_part" "$turn_part"; line2="$REPLY"
+join_aligned "$five_part" "$five_w" "$branch_part"; line3="$REPLY"
+join_aligned "$week_part" "$week_w" "$state_part"; line4="$REPLY"
+
+out="$line1"$'\n'"$line2"
+[ -n "$line3" ] && out+=$'\n'"$line3"
+[ -n "$line4" ] && out+=$'\n'"$line4"
 
 printf '%s' "$out"
 # node 結果不完整時不寫快取，避免把損壞畫面留到下一次
