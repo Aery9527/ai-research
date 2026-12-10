@@ -372,18 +372,27 @@ else
     ctx_part="${DIM}ctx ░░░░░░ --%${RESET}"; ctx_w=14
 fi
 
-five_part=""
-[ -n "$five_pct" ] && [ -n "$five_resets" ] && { render_seg "5H  " "$five_pct" "$five_resets"; five_part="$REPLY"; five_w=$SEG_W; }
+# 5H / 7D 沒資料時（Claude Code 在視窗重置後會拿掉該視窗，第一次 API 回應前也沒有）畫佔位，
+# 讓各列位置固定、看得出是「沒資料」；佔位寬度 = 標籤 4 + 進度條 BAR_W + 空格 + 百分比 3 + %
+RL_EMPTY="${DIM}%s░░░░░░  --%%${RESET}"
+if [ -n "$five_pct" ] && [ -n "$five_resets" ]; then
+    render_seg "5H  " "$five_pct" "$five_resets"; five_part="$REPLY"; five_w=$SEG_W
+else
+    printf -v five_part "$RL_EMPTY" "5H  "; five_w=$(( 4 + BAR_W + 1 + 3 + 1 ))
+fi
 
-week_part=""
-[ -n "$week_pct" ] && [ -n "$week_resets" ] && { render_seg "7D  " "$week_pct" "$week_resets"; week_part="$REPLY"; week_w=$SEG_W; }
+if [ -n "$week_pct" ] && [ -n "$week_resets" ]; then
+    render_seg "7D  " "$week_pct" "$week_resets"; week_part="$REPLY"; week_w=$SEG_W
+else
+    printf -v week_part "$RL_EMPTY" "7D  "; week_w=$(( 4 + BAR_W + 1 + 3 + 1 ))
+fi
 
 model_part=""
 [ -n "$model_label" ] && model_part="${ESC}[38;5;111m${model_label}${RESET}"
 
 # ├ 是分支符號（U+251C）。符號必須選終端機預設字型（WT 的 Cascadia Mono）內有字形的字元：
 # 沒有字形的符號（例如 ⎇ U+2387）會交給後備字型繪製，寬度與格子對不上，後面的文字會被推開一格
-_branch_inner="${ESC}[38;5;183m├ ${git_branch}${RESET}"
+_branch_inner="${ESC}[38;5;215m├ ${git_branch}${RESET}"
 num "${diff_ins:-0}"; _di=$REPLY
 num "${diff_del:-0}"; _dd=$REPLY
 if [ "$_di" -gt 0 ] || [ "$_dd" -gt 0 ]; then
