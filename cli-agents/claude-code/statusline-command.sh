@@ -351,8 +351,8 @@ render_seg() {
 SEP="${DIM} | ${RESET}"
 
 # ctx、5H、7D 三列的標籤都固定 4 個字元，進度條才會在畫面上垂直對齊
-ctx_w=0; five_w=0; week_w=0   # 各區段的顯示寬度，供第一段對齊分隔線用
-ctx_right=""                  # ≤<模型上限>：先不接進 ctx_part，組版時向右靠齊到分隔線前
+ctx_w=0; five_w=0; week_w=0   # 各區段的顯示寬度，供第一段補齊欄寬用
+ctx_right=""                  # ≤<模型上限>：先不接進 ctx_part，組版時向右靠齊到欄寬
 if [ -n "$used_pct" ]; then
     render_seg "ctx " "$used_pct" "" "color_for_ctx_pct"; ctx_part="$REPLY"; ctx_w=$SEG_W
     # 百分比的分母是 auto-compact 視窗，不是模型上限，所以兩個數字分開列：
@@ -484,11 +484,11 @@ join_sep() {
     return 0
 }
 
-# 第一段補空白到同一欄寬，讓第 2~4 列的分隔線垂直對齊；只在後面還有區段時才補，避免行尾多餘空白
+# 第一段補空白到同一欄寬，再空一格接後面的區段，讓第 2~4 列的右欄垂直對齊；只在後面還有區段時才補，避免行尾多餘空白
 col_w=$ctx_w
 (( five_w > col_w )) && col_w=$five_w
 (( week_w > col_w )) && col_w=$week_w
-# ≤<模型上限> 向右靠齊到欄寬（貼在分隔線前），空白補在它與前一段之間；ctx_w 已含它與前一段之間的一個空格
+# ≤<模型上限> 向右靠齊到欄寬，空白補在它與前一段之間；ctx_w 已含它與前一段之間的一個空格
 if [ -n "$ctx_right" ]; then
     printf -v ctx_part '%s%*s%s' "$ctx_part" $(( col_w - ctx_w + 1 )) '' "${DIM}${ctx_right}${RESET}"
     ctx_w=$col_w
@@ -498,7 +498,7 @@ join_aligned() {   # join_aligned <第一段> <第一段寬度> <其餘區段...
     shift 2
     join_sep "$@"; rest="$REPLY"
     if [ -n "$first" ] && [ -n "$rest" ]; then
-        printf -v REPLY '%s%*s%s%s' "$first" $(( col_w - w )) '' "$SEP" "$rest"
+        printf -v REPLY '%s%*s %s' "$first" $(( col_w - w )) '' "$rest"
     else
         join_sep "$first" "$rest"
     fi
