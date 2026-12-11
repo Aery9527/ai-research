@@ -134,8 +134,6 @@ push(j.model?.display_name);
 push(j.model?.id);
 push(j.effort?.level);
 push(j.workspace?.current_dir);
-push(j.turn_count);
-push(j.session_state);
 push(j.session_id);
 push(u.cache_read_input_tokens);
 push(u.cache_creation_input_tokens);
@@ -162,10 +160,10 @@ mapfile -t F <<< "$_raw"
 # node 若啟動失敗、中途例外或輸出被截斷，欄位會錯位；此時一律退回安全的預設畫面，
 # 且絕不把損壞結果寫進快取
 _ok=0
-[ "$_node_rc" -eq 0 ] && [ "${#F[@]}" -eq 18 ] && [ "${F[17]}" = "END" ] && _ok=1
+[ "$_node_rc" -eq 0 ] && [ "${#F[@]}" -eq 16 ] && [ "${F[15]}" = "END" ] && _ok=1
 if (( ! _ok )); then
     F=()
-    for ((i = 0; i < 18; i++)); do F[i]=''; done
+    for ((i = 0; i < 16; i++)); do F[i]=''; done
 fi
 
 used_pct="${F[0]}"
@@ -177,14 +175,12 @@ model_name="${F[5]}"
 model_id="${F[6]}"
 effort_level="${F[7]}"
 cwd_path="${F[8]}"
-turn_count="${F[9]}"
-session_state="${F[10]}"
-session_id="${F[11]}"
-cache_read_tokens="${F[12]}"
-cache_creation_tokens="${F[13]}"
-input_tokens="${F[14]}"
-ctx_total="${F[15]}"
-ctx_window="${F[16]}"
+session_id="${F[9]}"
+cache_read_tokens="${F[10]}"
+cache_creation_tokens="${F[11]}"
+input_tokens="${F[12]}"
+ctx_total="${F[13]}"
+ctx_window="${F[14]}"
 
 # 進入 $(( )) 前一律確認是純數字，避免任何非預期字串被當成算式求值
 isnum() { [[ $1 =~ ^-?[0-9]+$ ]]; }
@@ -348,8 +344,6 @@ render_seg() {
     fi
 }
 
-SEP="${DIM} | ${RESET}"
-
 # ctx、5H、7D 三列的標籤都固定 4 個字元，進度條才會在畫面上垂直對齊
 ctx_w=0; five_w=0; week_w=0   # 各區段的顯示寬度，供第一段補齊欄寬用
 ctx_right=""                  # ≤<模型上限>：先不接進 ctx_part，組版時向右靠齊到欄寬
@@ -422,9 +416,6 @@ if isnum "$cache_read_tokens" && [ "$cache_read_tokens" -gt 0 ]; then
     fi
 fi
 
-turn_part=""
-isnum "$turn_count" && [ "$turn_count" -gt 0 ] && turn_part="${DIM}turn ${turn_count}${RESET}"
-
 # 讀整份檔案但不 fork：read -d '' 讀到 EOF 為止
 slurp() {
     REPLY=''
@@ -453,36 +444,15 @@ if [ -n "$_sid_safe" ]; then
     [ -f "$_sf" ] && { slurp "$_sf"; flatten "$REPLY"; hook_state="$REPLY"; }
 fi
 
-if [ -n "$hook_state" ]; then
-    case "$hook_state" in
-        running) state_part="${ESC}[38;5;114m▶ 執行中${RESET}" ;;
-        idle)    state_part="${ESC}[38;5;226m■ 等待指示${RESET}" ;;
-        *)       state_part="${DIM}◉ ${hook_state}${RESET}" ;;
-    esac
-elif [ -n "$session_state" ]; then
-    case "$session_state" in
-        idle)                                  state_part="${ESC}[38;5;226m■ 等待指示${RESET}" ;;
-        awaiting_selection|awaiting-selection) state_part="${ESC}[38;5;226m◉ 等待選擇${RESET}" ;;
-        active|running)                        state_part="${ESC}[38;5;114m▶ 執行中${RESET}" ;;
-        *)                                     state_part="${DIM}◉ ${session_state}${RESET}" ;;
-    esac
-else
-    state_part="${ESC}[38;5;226m■ 等待指示${RESET}"
-fi
+case "$hook_state" in
+    running) state_part="${ESC}[38;5;114m▶ 執行中${RESET}" ;;
+    idle|'') state_part="${ESC}[38;5;226m■ 等待指示${RESET}" ;;   # 空字串：還沒有任何 hook 寫過狀態
+    *)       state_part="${DIM}◉ ${hook_state}${RESET}" ;;
+esac
 
 line1=""
 [ -n "$model_part"  ] && line1+="${model_part}"
 [ -n "$git_part"    ] && line1+="${line1:+ }${git_part}"
-
-# 以 SEP 串接非空參數
-join_sep() {
-    local p
-    REPLY=''
-    for p in "$@"; do
-        [ -n "$p" ] && REPLY+="${REPLY:+$SEP}${p}"
-    done
-    return 0
-}
 
 # 第一段補空白到同一欄寬，再空一格接後面的區段，讓第 2~4 列的右欄垂直對齊；只在後面還有區段時才補，避免行尾多餘空白
 col_w=$ctx_w
@@ -493,18 +463,15 @@ if [ -n "$ctx_right" ]; then
     printf -v ctx_part '%s%*s%s' "$ctx_part" $(( col_w - ctx_w + 1 )) '' "${DIM}${ctx_right}${RESET}"
     ctx_w=$col_w
 fi
-join_aligned() {   # join_aligned <第一段> <第一段寬度> <其餘區段...>
-    local first="$1" w="$2" rest
-    shift 2
-    join_sep "$@"; rest="$REPLY"
-    if [ -n "$first" ] && [ -n "$rest" ]; then
-        printf -v REPLY '%s%*s %s' "$first" $(( col_w - w )) '' "$rest"
+join_aligned() {   # join_aligned <第一段> <第一段寬度> <第二段>
+    if [ -n "$1" ] && [ -n "$3" ]; then
+        printf -v REPLY '%s%*s %s' "$1" $(( col_w - $2 )) '' "$3"
     else
-        join_sep "$first" "$rest"
+        REPLY="$1$3"
     fi
 }
 
-join_aligned "$ctx_part" "$ctx_w" "$cache_part" "$turn_part"; line2="$REPLY"
+join_aligned "$ctx_part" "$ctx_w" "$cache_part"; line2="$REPLY"
 join_aligned "$five_part" "$five_w" "$branch_part"; line3="$REPLY"
 join_aligned "$week_part" "$week_w" "$state_part"; line4="$REPLY"
 
