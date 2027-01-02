@@ -11,10 +11,9 @@
 
 ```mermaid
 flowchart LR
-    Main["remote main 共用更新"] -->|單向同步| Env["env/* 環境案例"]
-    Main --> Guard["本機 branch 保護"]
-    Env --> Guard
-    Guard -->|檢查通過| Remote["推送至對應 branch"]
+    Main["本機 main"] --> Guard["檢查提交與推送"]
+    Legacy["已知環境分支歷史"] -->|比對來源| Guard
+    Guard -->|通過| Remote["快轉 origin/main"]
 ```
 
 [Back to top](#table-of-contents)

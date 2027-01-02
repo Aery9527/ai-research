@@ -48,9 +48,9 @@ flowchart LR
 ```
 
 - [Dependabot](../.github/dependabot.yml) 每日偵測所有 submodule 的上游變更並開 PR；收到通知後 invoke `sync-all` 同步。
-- `sync-all` 只處理 [對應表](../.claude/skills/sync-all/SKILL.md) 內有 sync skill 的上游，目前只有 `anthropic-skills`。
+- `sync-all` 只處理 [對應表](../.agents/skills/sync-all/SKILL.md) 內有 sync skill 的上游，目前只有 `anthropic-skills`。
 - `webwright`、`codex-plugin-cc`、`playwright-mcp` 沒有對應 sync skill，`sync-all` 會跳過，需要另外處理。
-- 各 sync skill 共用的流程協議在 [upstream-sync-protocol.md](../.claude/skills/_shared/upstream-sync-protocol.md)；新增 sync skill 時只需引用它並填入該庫的設定。
+- 各 sync skill 共用的流程協議在 [upstream-sync-protocol.md](../.agents/skills/_shared/upstream-sync-protocol.md)；新增 sync skill 時只需引用它並填入該庫的設定。
 
 [Back to top](#table-of-contents)
 
@@ -159,6 +159,26 @@ python -m playwright --version
 | 安裝 | `/plugin marketplace add openai/codex-plugin-cc`<br>`/plugin install codex@openai-codex`<br>`/reload-plugins`<br>`/codex:setup` |
 | 更新 | `/plugin marketplace update openai-codex`<br>`/reload-plugins`                                                      |
 | 移除 | `/plugin uninstall codex@openai-codex`<br>`/plugin marketplace remove openai-codex`                                 |
+
+### 指令與模型
+
+以下範例對應 [v1.0.6 的指令定義](codex-plugin-cc/plugins/codex/commands/)。
+
+| 用途 | 指令範例 |
+| --- | --- |
+| 檢查 Codex CLI 與審查設定 | `/codex:setup` |
+| 審查工作區變更 | `/codex:review --scope working-tree` |
+| 挑戰設計假設 | `/codex:adversarial-review --base main 檢查快取失效條件` |
+| 委派任務並指定單次模型與推理強度 | `/codex:rescue --model gpt-5.4-mini --effort medium 調查測試失敗原因` |
+| 將目前的 Claude Code 工作階段轉到 Codex | `/codex:transfer` |
+| 列出工作、查結果或取消背景工作 | `/codex:status`、`/codex:result <job-id>`、`/codex:cancel <job-id>` |
+
+`/codex:rescue` 的 `--model spark` 代表 `gpt-5.3-codex-spark`。依[上游說明](codex-plugin-cc/README.md)，可在受信任專案的 `.codex/config.toml` 或使用者的 `~/.codex/config.toml` 設定預設值。
+
+```toml
+model = "gpt-5.4-mini"
+model_reasoning_effort = "high"
+```
 
 [Back to top](#table-of-contents)
 
